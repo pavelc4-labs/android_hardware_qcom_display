@@ -492,6 +492,7 @@ class HWCDisplay : public DisplayEventHandler {
   HWC3::Error GetCachedActiveConfig(Config *config);
   void SetActiveConfigIndex(int active_config_index);
   HWC3::Error PostPrepareLayerStack(uint32_t *out_num_types, uint32_t *out_num_requests);
+  bool SkipMixedGamutLayers();
   HWC3::Error HandlePrepareError(DisplayError error);
   int GetActiveConfigIndex();
   DisplayError ValidateTUITransition(SecureEvent secure_event);
@@ -517,6 +518,7 @@ class HWCDisplay : public DisplayEventHandler {
   int32_t sdm_id_ = -1;
   DisplayInterface *display_intf_ = NULL;
   LayerStack layer_stack_;
+  std::pair<int32_t, int32_t> mixed_gamut_gpu_range_{-1, -1};
   HWCLayer *client_target_ = nullptr;                   // Also known as framebuffer target
   std::map<LayerId, HWCLayer *> layer_map_;             // Look up by Id - TODO
   std::multiset<HWCLayer *, SortLayersByZ> layer_set_;  // Maintain a set sorted by Z

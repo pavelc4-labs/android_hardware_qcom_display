@@ -861,10 +861,12 @@ void HWCDisplay::BuildLayerStack() {
     layer_stack_.layers.push_back(layer);
   }
 
+  const bool mixed_gamut_changed = SkipMixedGamutLayers();
+
   // TODO(user): Set correctly when SDM supports geometry_changes as bitmask
 
   layer_stack_.flags.geometry_changed =
-      UINT32((geometry_changes_ || geometry_changes_on_doze_suspend_) > 0);
+      UINT32((geometry_changes_ || geometry_changes_on_doze_suspend_ || mixed_gamut_changed) > 0);
   layer_stack_.flags.advance_fb_present = client_target_3_1_set_;
   // Append client target to the layer stack
   Layer *sdm_client_target = client_target_->GetSDMLayer();
@@ -1547,6 +1549,66 @@ DisplayError HWCDisplay::HandleEvent(DisplayEvent event) {
 
 DisplayError HWCDisplay::HistogramEvent(int /* fd */, uint32_t /* blob_fd */) {
   return kErrorNone;
+}
+
+bool HWCDisplay::SkipMixedGamutLayers() {
+  const auto previous_gpu_range = mixed_gamut_gpu_range_;
+  mixed_gamut_gpu_range_ = {-1, -1};
+
+  if (layer_stack_.flags.hdr_present || layer_stack_.flags.video_present ||
+      layer_stack_.flags.secure_present) {
+    return previous_gpu_range != mixed_gamut_gpu_range_;
+  }
+
+  const ColorMode color_mode = GetCurrentColorMode();
+  if (color_mode != ColorMode::SRGB && color_mode != ColorMode::DISPLAY_P3) {
+    return previous_gpu_range != mixed_gamut_gpu_range_;
+  }
+
+  std::vector<std::pair<Layer*, bool>> layers;
+  layers.reserve(layer_set_.size());
+  int32_t first_gpu = -1;
+  int32_t last_gpu = -1;
+  bool has_wide_color = false;
+  for (auto* hwc_layer : layer_set_) {
+    Layer* layer = hwc_layer->GetSDMLayer();
+    ColorMetaData color_metadata = layer->input_buffer.color_metadata;
+    if (!layer->input_buffer.buffer_id || layer->flags.solid_fill) {
+      color_metadata = {};
+      GetSDMColorSpace(hwc_layer->GetLayerDataspace(), &color_metadata);
+    }
+
+    const bool is_wide_color = color_metadata.colorPrimaries == ColorPrimaries_DCIP3 ||
+                               color_metadata.colorPrimaries == ColorPrimaries_BT2020;
+    has_wide_color |= is_wide_color;
+    const bool needs_gpu = layer->flags.skip || !is_wide_color;
+    const int32_t index = static_cast<int32_t>(layers.size());
+    if (needs_gpu) {
+      if (first_gpu < 0) {
+        first_gpu = index;
+      }
+      last_gpu = index;
+    }
+    layers.emplace_back(layer, needs_gpu);
+  }
+
+  if (!has_wide_color || first_gpu < 0 || first_gpu == last_gpu) {
+    return previous_gpu_range != mixed_gamut_gpu_range_;
+  }
+
+  // A single client-target plane must not cover hardware layers inside its GPU range.
+  mixed_gamut_gpu_range_ = {first_gpu, last_gpu};
+  for (int32_t i = first_gpu; i <= last_gpu; ++i) {
+    const auto& entry = layers[i];
+    if (entry.second) {
+      continue;
+    }
+    entry.first->flags.skip = true;
+    entry.first->flags.updating = true;
+  }
+  layer_stack_.flags.skip_present = true;
+
+  return previous_gpu_range != mixed_gamut_gpu_range_;
 }
 
 HWC3::Error HWCDisplay::PrepareLayerStack(uint32_t *out_num_types, uint32_t *out_num_requests) {
